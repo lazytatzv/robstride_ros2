@@ -53,6 +53,7 @@ private:
     recovery_started,
     recovered,
     recovery_failed,
+    position_following_error,
   };
 
   struct RuntimeEvent
@@ -68,6 +69,7 @@ private:
   bool enable_and_confirm_all();
   void disable_all();
   void log_runtime_events();
+  void check_zero_positions() const;
   bool check_transport_health();
   bool validate_command_modes_locked(
     const std::vector<ClaimedInterfaces> & modes, std::string * error) const;

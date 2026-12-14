@@ -185,6 +185,77 @@ void test_complete_lifecycle_and_recovery()
   driver.close();
 }
 
+void test_degraded_recovery_keeps_the_chassis_alive()
+{
+  auto motor = make_fake_motor();
+  auto config = configuration("vcan_degraded_recovery");
+  config.settings.degrade_on_recovery_failure = true;
+  config.settings.fail_on_feedback_timeout = false;
+  config.settings.recovery_timeout = 200ms;
+  config.settings.recovery_retry_interval = 50ms;
+  rs::RobStrideDriver driver(rclcpp::get_logger("vcan_degraded_recovery"));
+  require(driver.initialize(config), "degraded-mode configuration was rejected");
+  open_and_start(driver);
+
+  motor.set_enable_accepted(false);
+  motor.report_reset();
+
+  // The axis cannot be recovered, but the read cycle must keep succeeding so
+  // that the remaining wheels stay usable.
+  require(wait_until([&]() {
+      driver.send_commands();
+      driver.update_state();
+      return driver.metrics().motors[0].recovery_degraded;
+    }, 3s), "the driver did not enter the degraded state");
+  require(driver.update_state(), "the degraded read cycle failed");
+
+  // The enable frame keeps being retried so a transient fault can heal.
+  const auto enables_after_degrade = motor.enable_count();
+  require(wait_until([&]() {
+      driver.send_commands();
+      driver.update_state();
+      return motor.enable_count() > enables_after_degrade;
+    }, 2s), "the degraded axis stopped being retried");
+
+  // Once the motor accepts the enable again the axis recovers on its own.
+  motor.set_enable_accepted(true);
+  require(wait_until([&]() {
+      driver.send_commands();
+      driver.update_state();
+      return motor.mode() == rs::kMotorModeRun &&
+             !driver.metrics().motors[0].recovery_degraded;
+    }, 3s), "the degraded axis did not recover");
+
+  driver.stop();
+  driver.close();
+}
+
+void test_failed_recovery_stops_the_hardware_by_default()
+{
+  auto motor = make_fake_motor();
+  auto config = configuration("vcan_failed_recovery");
+  config.settings.fail_on_feedback_timeout = false;
+  config.settings.recovery_timeout = 150ms;
+  config.settings.recovery_retry_interval = 50ms;
+  rs::RobStrideDriver driver(rclcpp::get_logger("vcan_failed_recovery"));
+  require(driver.initialize(config), "fail-safe configuration was rejected");
+  open_and_start(driver);
+
+  motor.set_enable_accepted(false);
+  motor.report_reset();
+  bool read_failed = false;
+  require(wait_until([&]() {
+      driver.send_commands();
+      read_failed = !driver.update_state();
+      return read_failed;
+    }, 3s), "an unrecoverable axis did not fail the read cycle");
+  require(!driver.metrics().motors[0].recovery_degraded,
+    "the fail-safe default must not silently degrade an axis");
+
+  driver.stop();
+  driver.close();
+}
+
 void test_neutral_commands_after_mode_activation()
 {
   auto motor = make_fake_motor();
@@ -583,6 +654,8 @@ int main(int argc, char ** argv)
     test_two_motor_fault_isolation(true);
     test_two_motor_fault_isolation(false);
     test_complete_lifecycle_and_recovery();
+    test_degraded_recovery_keeps_the_chassis_alive();
+    test_failed_recovery_stops_the_hardware_by_default();
     test_neutral_commands_after_mode_activation();
     test_feedback_timeout();
     test_command_limits_reject_without_clamping();

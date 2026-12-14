@@ -87,6 +87,10 @@ enum class RecoveryAction
 struct RecoveryState
 {
   bool active{false};
+  // Set by the driver when a failed recovery is tolerated (degraded mode).
+  // While degraded the driver keeps re-sending the enable frame so a
+  // transient fault (e.g. a brown-out) can still be recovered from.
+  bool degraded{false};
   uint8_t detected_mode{0};
   int attempts{0};
   std::chrono::steady_clock::time_point started_at{};
@@ -106,13 +110,48 @@ struct RecoveryState
       detected_mode = reported_mode;
       started_at = now;
     }
-    if (now - started_at >= timeout) {return RecoveryAction::failed;}
+    if (now - started_at >= timeout) {
+      // Fail-safe default: the caller tears the hardware down.  In degraded
+      // mode the enable frame keeps being retried instead.
+      if (!degraded) {return RecoveryAction::failed;}
+      if (attempts == 0 || now - last_attempt_at >= retry_interval) {
+        last_attempt_at = now;
+        ++attempts;
+        return RecoveryAction::send_enable;
+      }
+      return RecoveryAction::none;
+    }
     if (attempts == 0 || now - last_attempt_at >= retry_interval) {
       last_attempt_at = now;
       ++attempts;
       return RecoveryAction::send_enable;
     }
     return RecoveryAction::none;
+  }
+};
+
+struct FollowingErrorTracker
+{
+  // Tracks how long a position command has been persistently violated.
+  // Returns true once (and then once per timeout period) the error has been
+  // above the threshold for longer than the timeout.
+  bool active{false};
+  std::chrono::steady_clock::time_point since{};
+
+  bool update(
+    double error, double threshold, std::chrono::milliseconds timeout,
+    std::chrono::steady_clock::time_point now)
+  {
+    if (!(threshold > 0.0) || !std::isfinite(error) || std::abs(error) <= threshold) {
+      active = false;
+      return false;
+    }
+    if (!active) {
+      active = true;
+      since = now;
+      return false;
+    }
+    return (now - since) >= timeout;
   }
 };
 
@@ -124,6 +163,12 @@ struct JointData
   double direction{1.0};
   double gear_ratio{1.0};
   double position_offset{0.0};
+  // Maximum accepted deviation between the measured joint position and the
+  // configured zero at activation time [rad].  0 disables the check.
+  // A steering axis whose zero point was never set reads a completely
+  // different angle, which used to surface only as an endless stream of
+  // "Command of at least one joint is out of limits" warnings.
+  double zero_position_tolerance{0.0};
   double kp{0.0};
   double kd{0.0};
   uint32_t can_timeout_ticks{0};
@@ -137,6 +182,8 @@ struct JointData
   FeedbackStatus feedback_status{};
   ParameterStatus parameter_status{};
   RecoveryState recovery{};
+  // Persistent position following error (command vs. measurement) tracker.
+  FollowingErrorTracker following_error{};
 
   // Every clamp/encoding range used by a neutral command must preserve zero.
   // Position is intentionally excluded: its origin need not be in the operating range.

@@ -314,24 +314,39 @@ bool CanTransport::wait_for_transaction_acknowledgements(
 
 void CanTransport::publish_transaction(const Frame & frame)
 {
-  std::lock_guard<std::mutex> lock(publisher_mutex_);
-  if (worker_failed_ || executor_failed_ || context_shutdown_) {return;}
-  if (publish_unlocked(frame)) {++transaction_frames_transmitted_;}
+  {
+    std::lock_guard<std::mutex> lock(publisher_mutex_);
+    if (worker_failed_ || executor_failed_ || context_shutdown_) {return;}
+    if (publish_unlocked(frame)) {++transaction_frames_transmitted_;}
+  }
+  pace_transmit();
 }
 
 void CanTransport::publish_active(const ActiveFrame & frame, bool is_recovery)
 {
-  std::lock_guard<std::mutex> lock(publisher_mutex_);
-  if (!running_ || worker_failed_ || executor_failed_ || context_shutdown_ ||
-    !active_commands_enabled_ || frame.generation != active_generation_) {return;}
-  const bool recovering = recovery_active_[frame.motor_index];
-  if ((is_recovery && !recovering) || (!is_recovery && recovering)) {return;}
-  if (!publish_unlocked(frame.frame)) {return;}
-  if (is_recovery) {
-    ++recovery_frames_transmitted_;
-  } else {
-    ++motion_frames_transmitted_;
+  {
+    std::lock_guard<std::mutex> lock(publisher_mutex_);
+    if (!running_ || worker_failed_ || executor_failed_ || context_shutdown_ ||
+      !active_commands_enabled_ || frame.generation != active_generation_) {return;}
+    const bool recovering = recovery_active_[frame.motor_index];
+    if ((is_recovery && !recovering) || (!is_recovery && recovering)) {return;}
+    if (!publish_unlocked(frame.frame)) {return;}
+    if (is_recovery) {
+      ++recovery_frames_transmitted_;
+    } else {
+      ++motion_frames_transmitted_;
+    }
   }
+  pace_transmit();
+}
+
+void CanTransport::pace_transmit()
+{
+  // The inter-frame gap keeps the SocketCAN sender from flooding the bus.
+  // It is deliberately executed *outside* publisher_mutex_: holding the mutex
+  // across the sleep starved the write path (disable_active_commands) and
+  // could push a ros2_control read cycle far beyond its 10 ms budget.
+  std::this_thread::sleep_for(std::chrono::microseconds(1200));
 }
 
 bool CanTransport::publish_unlocked(const Frame & source)
@@ -360,7 +375,6 @@ bool CanTransport::publish_unlocked(const Frame & source)
   message.dlc = 8;
   message.data = source.data;
   publisher_->publish(message);
-  std::this_thread::sleep_for(std::chrono::microseconds(1200));
   return true;
 }
 
@@ -566,7 +580,7 @@ void CanTransport::publish_diagnostics()
     const bool has_fault = motor.fault_flags != 0;
     const bool unexpected_mode = snapshot.hardware_active && motor.feedback_received &&
       motor.mode != kMotorModeRun;
-    if (has_fault || motor.feedback_stale) {
+    if (has_fault || motor.feedback_stale || motor.recovery_degraded) {
       status.level = diagnostic_msgs::msg::DiagnosticStatus::ERROR;
     } else if (!motor.feedback_received || unexpected_mode || motor.recovery_active) {
       status.level = diagnostic_msgs::msg::DiagnosticStatus::WARN;
@@ -579,6 +593,8 @@ void CanTransport::publish_diagnostics()
       status.message = "Motor fault: " + motor_fault_summary(motor.fault_flags);
     } else if (motor.feedback_stale) {
       status.message = "Motor feedback is stale";
+    } else if (motor.recovery_degraded) {
+      status.message = "Motor is degraded: it did not return to Run mode";
     } else if (!motor.feedback_received) {
       status.message = "No feedback received";
     } else if (motor.recovery_active) {
@@ -596,6 +612,7 @@ void CanTransport::publish_diagnostics()
       value("faults", motor_fault_summary(motor.fault_flags)),
       value("feedback_stale", motor.feedback_stale),
       value("recovery_active", motor.recovery_active),
+      value("recovery_degraded", motor.recovery_degraded),
       value("recovery_attempts", motor.recovery_attempts),
       value("feedback_frames", motor.feedback_frames_received),
       decimal("feedback_rate_hz", motor.feedback_rate_hz),

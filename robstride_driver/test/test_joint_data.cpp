@@ -1,4 +1,5 @@
 #include <chrono>
+#include <limits>
 
 #include <gtest/gtest.h>
 
@@ -91,6 +92,51 @@ TEST(RecoveryState, FailsAfterRecoveryTimeout)
   EXPECT_EQ(
     state.update(rs::kMotorModeReset, start + 500ms, 500ms, 100ms),
     detail::RecoveryAction::failed);
+}
+
+TEST(RecoveryState, DegradedModeKeepsRetryingInsteadOfFailing)
+{
+  detail::RecoveryState state;
+  state.degraded = true;
+  const auto start = std::chrono::steady_clock::time_point{};
+  EXPECT_EQ(
+    state.update(rs::kMotorModeReset, start, 100ms, 50ms),
+    detail::RecoveryAction::send_enable);
+  // Past the timeout the degraded state keeps sending enable frames.
+  EXPECT_EQ(
+    state.update(rs::kMotorModeReset, start + 200ms, 100ms, 50ms),
+    detail::RecoveryAction::send_enable);
+  EXPECT_EQ(
+    state.update(rs::kMotorModeReset, start + 210ms, 100ms, 50ms),
+    detail::RecoveryAction::none);
+  EXPECT_EQ(
+    state.update(rs::kMotorModeReset, start + 260ms, 100ms, 50ms),
+    detail::RecoveryAction::send_enable);
+  // The axis recovers as soon as the motor reports Run mode again.
+  EXPECT_EQ(
+    state.update(rs::kMotorModeRun, start + 300ms, 100ms, 50ms),
+    detail::RecoveryAction::recovered);
+  EXPECT_FALSE(state.active);
+  EXPECT_FALSE(state.degraded);
+}
+
+TEST(FollowingErrorTracker, ReportsOnlyAfterTheTimeoutAndResetsWhenTracking)
+{
+  detail::FollowingErrorTracker tracker;
+  const auto start = std::chrono::steady_clock::time_point{};
+  // A disabled watchdog never reports.
+  EXPECT_FALSE(tracker.update(1.0, 0.0, 100ms, start));
+  EXPECT_FALSE(tracker.update(1.0, 0.5, 100ms, start));
+  EXPECT_FALSE(tracker.update(1.0, 0.5, 100ms, start + 99ms));
+  EXPECT_TRUE(tracker.update(1.0, 0.5, 100ms, start + 100ms));
+  // Tracking again resets the timer.
+  EXPECT_FALSE(tracker.update(0.1, 0.5, 100ms, start + 110ms));
+  EXPECT_FALSE(tracker.update(1.0, 0.5, 100ms, start + 120ms));
+  EXPECT_FALSE(tracker.update(1.0, 0.5, 100ms, start + 219ms));
+  EXPECT_TRUE(tracker.update(1.0, 0.5, 100ms, start + 220ms));
+  // A non-finite error is treated as "no information" and never triggers.
+  EXPECT_FALSE(tracker.update(
+    std::numeric_limits<double>::quiet_NaN(), 0.5, 100ms, start + 500ms));
 }
 
 TEST(JointData, PositionTransformAcceptsEndpointsWithoutWideningJointRange)

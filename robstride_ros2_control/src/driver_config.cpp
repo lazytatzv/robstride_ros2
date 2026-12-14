@@ -178,6 +178,8 @@ JointData parse_joint(const hardware_interface::ComponentInfo & info)
     joint.direction = number_or_value(info.parameters, "direction", 1.0);
     joint.gear_ratio = number_or_value(info.parameters, "gear_ratio", 1.0);
     joint.position_offset = number_or_value(info.parameters, "position_offset", 0.0);
+    joint.zero_position_tolerance = number_or_value(
+      info.parameters, "zero_position_tolerance", 0.0);
     if (joint.direction != 1.0 && joint.direction != -1.0) {
       throw std::runtime_error("direction must be 1 or -1");
     }
@@ -186,6 +188,9 @@ JointData parse_joint(const hardware_interface::ComponentInfo & info)
     }
     if (!std::isfinite(joint.position_offset)) {
       throw std::runtime_error("position_offset must be finite");
+    }
+    if (!std::isfinite(joint.zero_position_tolerance) || joint.zero_position_tolerance < 0.0) {
+      throw std::runtime_error("zero_position_tolerance must be finite and non-negative");
     }
     if (!std::isfinite(joint.limits.position_min) ||
       !std::isfinite(joint.limits.position_max) ||
@@ -330,6 +335,20 @@ try
     integer("run_mode_recovery_timeout_ms", "500"));
   settings.recovery_retry_interval = std::chrono::milliseconds(
     integer("run_mode_recovery_retry_interval_ms", "100"));
+  settings.degrade_on_recovery_failure = parse_bool(
+    hardware_parameter_or(info, "degrade_on_run_mode_recovery_failure", "false"));
+  settings.read_cycle_warn_threshold = std::chrono::milliseconds(
+    integer("read_cycle_warn_threshold_ms", "5", 0));
+  settings.position_following_error_threshold = number_or_value(
+    info.hardware_parameters, "position_following_error_threshold_rad", 0.0);
+  settings.position_following_error_timeout = std::chrono::milliseconds(
+    integer("position_following_error_timeout_ms", "2000", 0));
+  if (!std::isfinite(settings.position_following_error_threshold) ||
+    settings.position_following_error_threshold < 0.0)
+  {
+    throw std::runtime_error(
+            "position_following_error_threshold_rad must be finite and non-negative");
+  }
   settings.clear_faults_on_start = parse_bool(
     hardware_parameter_or(info, "clear_faults_on_activate", "true"));
   settings.set_zero_on_start = parse_bool(

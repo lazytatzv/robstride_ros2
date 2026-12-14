@@ -93,6 +93,8 @@ private:
   void publish_transaction(const Frame & frame);
   void publish_active(const ActiveFrame & frame, bool is_recovery);
   bool publish_unlocked(const Frame & frame);
+  // Inter-frame gap for the CAN bus. Executed outside publisher_mutex_.
+  static void pace_transmit();
   void transmit_pending_frames();
   void discard_pending_active_frames();
   bool has_sendable_active_frame() const;

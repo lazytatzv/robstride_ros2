@@ -192,7 +192,31 @@ bool RobStrideDriver::start()
   activated_at_ = std::chrono::steady_clock::now();
   command_rejected_ = false;
   active_ = true;
+  check_zero_positions();
   return true;
+}
+
+void RobStrideDriver::check_zero_positions() const
+{
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  for (const auto & joint : joints_) {
+    if (!(joint.zero_position_tolerance > 0.0)) {continue;}
+    const double deviation = joint.state.position - joint.position_offset;
+    if (!std::isfinite(deviation) ||
+      std::abs(deviation) <= joint.zero_position_tolerance)
+    {
+      continue;
+    }
+    RCLCPP_ERROR(
+      logger_,
+      "Joint '%s' (CAN ID %u) is %.3f rad away from its configured zero at activation "
+      "(measured %.3f rad, tolerance +/-%.3f rad). The zero point is probably NOT set: "
+      "align every wheel with +x (wheels up), then run 'just set-swerve-zero' "
+      "(see docs/swerve_zero_reset.md). Until the zero is set the controller commands "
+      "angles far outside the mechanical range and the motors may drop out of Run mode.",
+      joint.name.c_str(), joint.can_id, deviation, joint.state.position,
+      joint.zero_position_tolerance);
+  }
 }
 
 void RobStrideDriver::stop() noexcept
@@ -209,7 +233,8 @@ bool RobStrideDriver::update_state()
 {
   if (!active_) {return true;}
   if (!check_transport_health()) {return false;}
-  const auto now = std::chrono::steady_clock::now();
+  const auto cycle_started = std::chrono::steady_clock::now();
+  const auto now = cycle_started;
   bool read_failed = false;
   runtime_events_.clear();
   recovery_updates_.clear();
@@ -254,8 +279,13 @@ bool RobStrideDriver::update_state()
           RuntimeEvent{
             RuntimeEventKind::recovery_failed, joint_index, joint.recovery.detected_mode,
             joint.recovery.attempts});
-        read_failed = true;
-        break;
+        if (!settings_.degrade_on_recovery_failure) {
+          read_failed = true;
+          break;
+        }
+        // Degraded mode: keep this single axis alive (the enable frame keeps
+        // being retried) instead of stopping the whole chassis.
+        joint.recovery.degraded = true;
       } else if (action == RecoveryAction::send_enable) {
         if (joint.recovery.attempts == 1) {
           runtime_events_.push_back(
@@ -267,10 +297,36 @@ bool RobStrideDriver::update_state()
           CanTransport::RecoveryUpdate{
             joint_index, make_enable(joint.can_id, settings_.host_id)});
       }
+
+      // Position following-error watchdog (steering axes that never reach the
+      // commanded angle are the symptom of an unset zero point, a low kp gain
+      // or a mechanically blocked wheel).
+      if (settings_.position_following_error_threshold > 0.0 && joint.claimed.position &&
+        std::isfinite(joint.command.position) && std::isfinite(joint.state.position))
+      {
+        const double error = joint.command.position - joint.state.position;
+        if (joint.following_error.update(
+            error, settings_.position_following_error_threshold,
+            settings_.position_following_error_timeout, now))
+        {
+          runtime_events_.push_back(
+            RuntimeEvent{RuntimeEventKind::position_following_error, joint_index});
+        }
+      }
     }
   }
   transport_->apply_recovery_updates(recovery_updates_);
   log_runtime_events();
+  const auto elapsed = std::chrono::steady_clock::now() - cycle_started;
+  if (elapsed > settings_.read_cycle_warn_threshold) {
+    RCLCPP_WARN_THROTTLE(
+      logger_, *log_clock_, 1000,
+      "RobStride read cycle took %lld us (budget %lld us); a slow read cycle usually means "
+      "the CAN bridge or the ROS middleware stalled",
+      static_cast<long long>(
+        std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()),
+      static_cast<long long>(settings_.read_cycle_warn_threshold.count()) * 1000);
+  }
   return !read_failed;
 }
 
@@ -527,6 +583,14 @@ DriverMetrics RobStrideDriver::metrics() const
       motor.feedback_received && motor.current_feedback_age > settings_.feedback_timeout;
     motor.recovery_active = recovery_metrics_[index].active.load();
     motor.recovery_attempts = recovery_metrics_[index].attempts.load();
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      motor.recovery_degraded = joints_[index].recovery.degraded;
+      if (joints_[index].zero_position_tolerance > 0.0) {
+        motor.zero_position_deviation =
+          joints_[index].state.position - joints_[index].position_offset;
+      }
+    }
     snapshot.motors.push_back(std::move(motor));
   }
   return snapshot;
@@ -758,6 +822,31 @@ void RobStrideDriver::log_runtime_events()
         logger_, "Joint '%s' did not return to Run mode within %lld ms after %d enable attempt(s)",
         joint.name.c_str(), static_cast<long long>(settings_.recovery_timeout.count()),
         event.attempts);
+      if (settings_.degrade_on_recovery_failure) {
+        RCLCPP_ERROR(
+          logger_,
+          "Joint '%s' is DEGRADED: the chassis keeps running with this axis offline, so the "
+          "wheel may not follow the steering command. Check the 40 V boost converter output, "
+          "the CAN wiring of this motor and the steering zero point ('just set-swerve-zero').",
+          joint.name.c_str());
+      } else {
+        RCLCPP_ERROR(
+          logger_,
+          "Joint '%s' is offline, so the chassis is being deactivated for safety. Check the "
+          "40 V boost converter output, the CAN wiring of this motor and the steering zero "
+          "point ('just set-swerve-zero', see docs/swerve_zero_reset.md).",
+          joint.name.c_str());
+      }
+    } else if (event.kind == RuntimeEventKind::position_following_error) {
+      const double error = joint.command.position - joint.state.position;
+      RCLCPP_WARN_THROTTLE(
+        logger_, *log_clock_, 5000,
+        "Joint '%s' does not follow its position command: command %.3f rad, measured %.3f rad "
+        "(error %.3f rad for more than %lld ms). Check the steering zero point "
+        "('just set-swerve-zero', see docs/swerve_zero_reset.md), the kp gain and that the wheel "
+        "can turn freely.",
+        joint.name.c_str(), joint.command.position, joint.state.position, error,
+        static_cast<long long>(settings_.position_following_error_timeout.count()));
     }
   }
 }

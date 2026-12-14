@@ -19,6 +19,23 @@ struct DriverSettings
   std::chrono::milliseconds transmit_failure_timeout{1000};
   std::chrono::milliseconds recovery_timeout{500};
   std::chrono::milliseconds recovery_retry_interval{100};
+  // When true a single axis that cannot be brought back to Run mode does not
+  // tear the whole hardware component down.  The axis keeps retrying the
+  // enable frame and is reported as degraded instead.  Fail-safe default:
+  // false (the chassis is deactivated when an axis cannot be recovered).
+  bool degrade_on_recovery_failure{false};
+  // Log a warning when a single read cycle takes longer than this [ms].
+  // The controller manager runs at 100 Hz, so a slow read cycle is the first
+  // sign of a CAN or middleware stall.
+  std::chrono::milliseconds read_cycle_warn_threshold{5};
+  // Position following-error watchdog: when the difference between the
+  // commanded and the measured joint position stays above the threshold for
+  // longer than the timeout, the driver reports the axis as not tracking.
+  // A steering axis that never reaches its target is the typical symptom of
+  // an unset swerve zero point, a too low kp gain or a blocked wheel.
+  // A threshold of 0 disables the watchdog.
+  double position_following_error_threshold{0.0};
+  std::chrono::milliseconds position_following_error_timeout{2000};
   bool clear_faults_on_start{true};
   bool set_zero_on_start{false};
   int stop_repetitions{3};

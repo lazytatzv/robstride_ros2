@@ -88,9 +88,15 @@ struct FakeRobStrideMotor::Impl
       }
       send_parameter(index, value);
     } else if (type == kTypeEnable) {
-      mode = kMotorModeRun;
       last_command = std::chrono::steady_clock::now();
       ++enable_count;
+      if (!enable_accepted) {
+        // The motor cannot be brought back to Run mode (e.g. a brown-out).
+        mode = kMotorModeReset;
+        send_feedback();
+        return;
+      }
+      mode = kMotorModeRun;
       send_feedback();
     } else if (type == kTypeStop) {
       ++stop_count;
@@ -174,6 +180,7 @@ struct FakeRobStrideMotor::Impl
   std::atomic<uint64_t> watchdog_reset_count{0};
   std::atomic<bool> parameter_confirmation_enabled{true};
   std::atomic<bool> stop_confirmation_enabled{true};
+  std::atomic<bool> enable_accepted{true};
   std::atomic<int64_t> response_delay_ms{0};
   std::atomic<uint8_t> mode{kMotorModeReset};
   std::atomic<uint16_t> position_raw{32768};
@@ -225,6 +232,11 @@ void FakeRobStrideMotor::report_reset()
 {
   impl_->mode = kMotorModeReset;
   impl_->send_feedback();
+}
+
+void FakeRobStrideMotor::set_enable_accepted(bool accepted)
+{
+  impl_->enable_accepted = accepted;
 }
 
 void FakeRobStrideMotor::report_position(double motor_position, const Limits & limits)

@@ -32,6 +32,9 @@ public:
   void set_parameter_confirmation_enabled(bool enabled);
   void set_stop_confirmation_enabled(bool enabled);
   void set_response_delay(std::chrono::milliseconds delay);
+  // When false the motor ignores enable frames and stays in Reset mode, which
+  // simulates a motor that cannot be brought back to Run mode.
+  void set_enable_accepted(bool accepted);
   void report_reset();
   void report_position(double motor_position, const Limits & limits);
 

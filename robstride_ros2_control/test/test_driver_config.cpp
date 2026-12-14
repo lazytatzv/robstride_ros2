@@ -309,3 +309,46 @@ TEST(DriverConfig, RejectsNonPositiveTransmitFailureTimeout)
     EXPECT_THROW(rs::parse_driver_configuration(hardware), std::runtime_error) << value;
   }
 }
+
+TEST(DriverConfig, ParsesRecoveryAndWatchdogOptions)
+{
+  auto hardware = valid_hardware_info();
+  const auto defaults = rs::parse_driver_configuration(hardware);
+  EXPECT_FALSE(defaults.settings.degrade_on_recovery_failure);
+  EXPECT_EQ(defaults.settings.read_cycle_warn_threshold.count(), 5);
+  EXPECT_DOUBLE_EQ(defaults.settings.position_following_error_threshold, 0.0);
+  EXPECT_EQ(defaults.settings.position_following_error_timeout.count(), 2000);
+
+  hardware.hardware_parameters["degrade_on_run_mode_recovery_failure"] = "true";
+  hardware.hardware_parameters["read_cycle_warn_threshold_ms"] = "12";
+  hardware.hardware_parameters["position_following_error_threshold_rad"] = "0.35";
+  hardware.hardware_parameters["position_following_error_timeout_ms"] = "1500";
+  const auto configured = rs::parse_driver_configuration(hardware);
+  EXPECT_TRUE(configured.settings.degrade_on_recovery_failure);
+  EXPECT_EQ(configured.settings.read_cycle_warn_threshold.count(), 12);
+  EXPECT_DOUBLE_EQ(configured.settings.position_following_error_threshold, 0.35);
+  EXPECT_EQ(configured.settings.position_following_error_timeout.count(), 1500);
+}
+
+TEST(DriverConfig, RejectsInvalidWatchdogOptions)
+{
+  auto hardware = valid_hardware_info();
+  hardware.hardware_parameters["position_following_error_threshold_rad"] = "-0.1";
+  EXPECT_THROW(rs::parse_driver_configuration(hardware), std::runtime_error);
+
+  hardware = valid_hardware_info();
+  hardware.hardware_parameters["position_following_error_threshold_rad"] = "not-a-number";
+  EXPECT_THROW(rs::parse_driver_configuration(hardware), std::runtime_error);
+}
+
+TEST(DriverConfig, ParsesJointZeroPositionTolerance)
+{
+  auto hardware = valid_hardware_info();
+  hardware.joints[0].parameters["zero_position_tolerance"] = "0.4";
+  EXPECT_DOUBLE_EQ(
+    rs::parse_driver_configuration(hardware).joints[0].zero_position_tolerance, 0.4);
+
+  hardware = valid_hardware_info();
+  hardware.joints[0].parameters["zero_position_tolerance"] = "-1";
+  EXPECT_THROW(rs::parse_driver_configuration(hardware), std::runtime_error);
+}

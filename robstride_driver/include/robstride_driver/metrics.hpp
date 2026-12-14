@@ -93,7 +93,11 @@ struct MotorFeedbackMetrics
   uint8_t fault_flags{0};
   bool feedback_stale{false};
   bool recovery_active{false};
+  bool recovery_degraded{false};
   uint64_t recovery_attempts{0};
+  // Deviation between the measured joint position and the configured zero at
+  // activation time [rad].  NaN when the check is disabled.
+  double zero_position_deviation{std::numeric_limits<double>::quiet_NaN()};
 };
 
 struct DriverMetrics
