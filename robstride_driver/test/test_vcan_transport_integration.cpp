@@ -29,6 +29,12 @@ void require(bool condition, const char * message)
 
 int main(int argc, char ** argv)
 {
+  if (!test::VcanSocket::is_available("vcan0")) {
+    std::cout
+      << "SKIPPED: the virtual CAN interface 'vcan0' is not available "
+      << "(load the 'vcan' kernel module and create the interface to run this test).\n";
+    return 77;  // ctest / colcon treat 77 as "skipped"
+  }
   rclcpp::init(argc, argv);
   try {
     test::VcanSocket socket("vcan0");

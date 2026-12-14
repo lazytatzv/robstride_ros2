@@ -207,7 +207,7 @@ void RobStrideDriver::check_zero_positions() const
     {
       continue;
     }
-    RCLCPP_ERROR(
+    RCLCPP_WARN(
       logger_,
       "Joint '%s' (CAN ID %u) is %.3f rad away from its configured zero at activation "
       "(measured %.3f rad, tolerance +/-%.3f rad). The zero point is probably NOT set: "

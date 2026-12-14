@@ -81,6 +81,16 @@ if(BUILD_TESTING)
     add_executable(test_vcan_fake_motor_integration test/test_vcan_fake_motor_integration.cpp)
     target_link_libraries(test_vcan_fake_motor_integration robstride_vcan_test_support)
 
+    # Run the virtual-CAN integration tests as part of `colcon test`.
+    # They exit with 77 (CTest's "skipped" code) when the `vcan` kernel
+    # module is not available, which is the usual case inside CI containers.
+    add_test(NAME test_vcan_transport_integration COMMAND test_vcan_transport_integration)
+    add_test(NAME test_vcan_fake_motor_integration COMMAND test_vcan_fake_motor_integration)
+    set_tests_properties(
+      test_vcan_transport_integration test_vcan_fake_motor_integration
+      PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+    )
+
   endif()
 endif()
 

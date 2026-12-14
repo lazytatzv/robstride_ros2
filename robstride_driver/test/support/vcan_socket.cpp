@@ -41,6 +41,17 @@ VcanSocket::~VcanSocket()
   if (descriptor_ >= 0) {close(descriptor_);}
 }
 
+bool VcanSocket::is_available(const char * interface_name)
+{
+  const int descriptor = socket(PF_CAN, SOCK_RAW, CAN_RAW);
+  if (descriptor < 0) {return false;}
+  ifreq request{};
+  std::strncpy(request.ifr_name, interface_name, IFNAMSIZ - 1);
+  const bool resolved = ioctl(descriptor, SIOCGIFINDEX, &request) >= 0;
+  close(descriptor);
+  return resolved;
+}
+
 bool VcanSocket::receive(can_frame & frame, std::chrono::milliseconds timeout)
 {
   pollfd event{descriptor_, POLLIN, 0};
