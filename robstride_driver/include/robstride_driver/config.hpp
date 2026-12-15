@@ -36,6 +36,11 @@ struct DriverSettings
   // A threshold of 0 disables the watchdog.
   double position_following_error_threshold{0.0};
   std::chrono::milliseconds position_following_error_timeout{2000};
+  // When true, activation fails if a joint is farther from its zero point
+  // than `zero_position_tolerance` at activation.  An unset swerve zero
+  // point otherwise only shows up later as an out-of-limits command, a Run
+  // mode departure and a hardware deactivation (issue #252).
+  bool fail_on_zero_position_error{false};
   bool clear_faults_on_start{true};
   bool set_zero_on_start{false};
   int stop_repetitions{3};

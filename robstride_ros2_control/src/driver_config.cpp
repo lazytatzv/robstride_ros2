@@ -353,6 +353,8 @@ try
     hardware_parameter_or(info, "clear_faults_on_activate", "true"));
   settings.set_zero_on_start = parse_bool(
     hardware_parameter_or(info, "set_zero_on_activate", "false"));
+  settings.fail_on_zero_position_error = parse_bool(
+    hardware_parameter_or(info, "fail_on_zero_position_error", "false"));
   settings.stop_repetitions =
     integer("shutdown_stop_repetitions", "3");
   settings.stop_interval = std::chrono::milliseconds(

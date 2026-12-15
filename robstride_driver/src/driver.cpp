@@ -192,31 +192,51 @@ bool RobStrideDriver::start()
   activated_at_ = std::chrono::steady_clock::now();
   command_rejected_ = false;
   active_ = true;
-  check_zero_positions();
+  if (!check_zero_positions() && settings_.fail_on_zero_position_error) {
+    // The zero point is not set: the controller would command an angle far
+    // outside the mechanical range, the motors would leave Run mode and the
+    // hardware component would be deactivated in the middle of a run
+    // (issue #252).  Refuse to activate instead.
+    disable_all();
+    return false;
+  }
   return true;
 }
 
-void RobStrideDriver::check_zero_positions() const
+bool RobStrideDriver::check_zero_positions()
 {
-  std::lock_guard<std::mutex> lock(state_mutex_);
-  for (const auto & joint : joints_) {
-    if (!(joint.zero_position_tolerance > 0.0)) {continue;}
-    const double deviation = joint.state.position - joint.position_offset;
-    if (!std::isfinite(deviation) ||
-      std::abs(deviation) <= joint.zero_position_tolerance)
-    {
-      continue;
+  bool all_inside = true;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    for (const auto & joint : joints_) {
+      if (!(joint.zero_position_tolerance > 0.0)) {continue;}
+      const double deviation = joint.state.position - joint.position_offset;
+      if (!std::isfinite(deviation) ||
+        std::abs(deviation) <= joint.zero_position_tolerance)
+      {
+        continue;
+      }
+      all_inside = false;
+      RCLCPP_WARN(
+        logger_,
+        "Joint '%s' (CAN ID %u) is %.3f rad away from its configured zero at activation "
+        "(measured %.3f rad, tolerance +/-%.3f rad). The zero point is probably NOT set: "
+        "align every wheel with +x (wheels up), then run 'just set-swerve-zero' "
+        "(see docs/swerve_zero_reset.md). Until the zero is set the controller commands "
+        "angles far outside the mechanical range and the motors may drop out of Run mode.",
+        joint.name.c_str(), joint.can_id, deviation, joint.state.position,
+        joint.zero_position_tolerance);
+      if (settings_.fail_on_zero_position_error) {
+        RCLCPP_ERROR(
+          logger_,
+          "Joint '%s': fail_on_zero_position_error is enabled, so activation is refused. "
+          "Align the wheels with +x and run 'just set-swerve-zero', or set "
+          "fail_on_zero_position_error: false to only warn.",
+          joint.name.c_str());
+      }
     }
-    RCLCPP_WARN(
-      logger_,
-      "Joint '%s' (CAN ID %u) is %.3f rad away from its configured zero at activation "
-      "(measured %.3f rad, tolerance +/-%.3f rad). The zero point is probably NOT set: "
-      "align every wheel with +x (wheels up), then run 'just set-swerve-zero' "
-      "(see docs/swerve_zero_reset.md). Until the zero is set the controller commands "
-      "angles far outside the mechanical range and the motors may drop out of Run mode.",
-      joint.name.c_str(), joint.can_id, deviation, joint.state.position,
-      joint.zero_position_tolerance);
   }
+  return all_inside;
 }
 
 void RobStrideDriver::stop() noexcept

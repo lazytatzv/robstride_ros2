@@ -318,16 +318,19 @@ TEST(DriverConfig, ParsesRecoveryAndWatchdogOptions)
   EXPECT_EQ(defaults.settings.read_cycle_warn_threshold.count(), 5);
   EXPECT_DOUBLE_EQ(defaults.settings.position_following_error_threshold, 0.0);
   EXPECT_EQ(defaults.settings.position_following_error_timeout.count(), 2000);
+  EXPECT_FALSE(defaults.settings.fail_on_zero_position_error);
 
   hardware.hardware_parameters["degrade_on_run_mode_recovery_failure"] = "true";
   hardware.hardware_parameters["read_cycle_warn_threshold_ms"] = "12";
   hardware.hardware_parameters["position_following_error_threshold_rad"] = "0.35";
   hardware.hardware_parameters["position_following_error_timeout_ms"] = "1500";
+  hardware.hardware_parameters["fail_on_zero_position_error"] = "true";
   const auto configured = rs::parse_driver_configuration(hardware);
   EXPECT_TRUE(configured.settings.degrade_on_recovery_failure);
   EXPECT_EQ(configured.settings.read_cycle_warn_threshold.count(), 12);
   EXPECT_DOUBLE_EQ(configured.settings.position_following_error_threshold, 0.35);
   EXPECT_EQ(configured.settings.position_following_error_timeout.count(), 1500);
+  EXPECT_TRUE(configured.settings.fail_on_zero_position_error);
 }
 
 TEST(DriverConfig, RejectsInvalidWatchdogOptions)
