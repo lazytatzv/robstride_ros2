@@ -23,10 +23,11 @@ target_include_directories(${PROJECT_NAME} PUBLIC
   $<INSTALL_INTERFACE:include>
 )
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/internal)
-if(hardware_interface_VERSION VERSION_GREATER_EQUAL "5.0.0")
-  target_compile_definitions(${PROJECT_NAME}
-    PUBLIC ROBSTRIDE_ROS2_USE_HARDWARE_COMPONENT_PARAMS
-  )
+# Requires the ros2_control 6.14 handle API (framework-owned interface values).
+if(hardware_interface_VERSION VERSION_LESS "6.14.0")
+  message(FATAL_ERROR
+    "robstride_ros2_control requires hardware_interface >= 6.14.0, found "
+    "${hardware_interface_VERSION}")
 endif()
 if(COMMAND ament_target_dependencies)
   ament_target_dependencies(${PROJECT_NAME}

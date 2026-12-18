@@ -5,9 +5,7 @@
 #include <string>
 #include <vector>
 
-#ifdef ROBSTRIDE_ROS2_USE_HARDWARE_COMPONENT_PARAMS
 #include <hardware_interface/types/hardware_component_interface_params.hpp>
-#endif
 #include <hardware_interface/system_interface.hpp>
 #include <rclcpp_lifecycle/state.hpp>
 
@@ -23,15 +21,8 @@ public:
   RobStrideSystem();
   ~RobStrideSystem() override;
 
-#ifdef ROBSTRIDE_ROS2_USE_HARDWARE_COMPONENT_PARAMS
   hardware_interface::CallbackReturn on_init(
     const hardware_interface::HardwareComponentInterfaceParams & params) override;
-#else
-  hardware_interface::CallbackReturn on_init(
-    const hardware_interface::HardwareInfo & info) override;
-#endif
-  std::vector<hardware_interface::StateInterface> export_state_interfaces() override;
-  std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
   hardware_interface::CallbackReturn on_configure(
     const rclcpp_lifecycle::State & previous_state) override;
   hardware_interface::CallbackReturn on_cleanup(

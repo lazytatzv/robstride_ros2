@@ -45,7 +45,6 @@ RobStrideSystem::RobStrideSystem()
 
 RobStrideSystem::~RobStrideSystem() = default;
 
-#ifdef ROBSTRIDE_ROS2_USE_HARDWARE_COMPONENT_PARAMS
 hardware_interface::CallbackReturn RobStrideSystem::on_init(
   const hardware_interface::HardwareComponentInterfaceParams & params)
 {
@@ -64,57 +63,16 @@ hardware_interface::CallbackReturn RobStrideSystem::on_init(
     return hardware_interface::CallbackReturn::ERROR;
   }
 }
-#else
-hardware_interface::CallbackReturn RobStrideSystem::on_init(
-  const hardware_interface::HardwareInfo & info)
-{
-  if (hardware_interface::SystemInterface::on_init(info) !=
-    hardware_interface::CallbackReturn::SUCCESS)
-  {
-    return hardware_interface::CallbackReturn::ERROR;
-  }
-  try {
-    return impl_->driver.initialize(
-      parse_driver_configuration(info)) ?
-           hardware_interface::CallbackReturn::SUCCESS : hardware_interface::CallbackReturn::ERROR;
-  } catch (const std::exception & error) {
-    RCLCPP_ERROR(
-      rclcpp::get_logger("RobStrideSystem"), "Invalid hardware configuration: %s", error.what());
-    return hardware_interface::CallbackReturn::ERROR;
-  }
-}
-#endif
 
-std::vector<hardware_interface::StateInterface> RobStrideSystem::export_state_interfaces()
+namespace
 {
-  std::vector<hardware_interface::StateInterface> interfaces;
-  for (auto & joint : impl_->driver.joints()) {
-    interfaces.emplace_back(joint.name, hardware_interface::HW_IF_POSITION, &joint.state.position);
-    interfaces.emplace_back(joint.name, hardware_interface::HW_IF_VELOCITY, &joint.state.velocity);
-    interfaces.emplace_back(joint.name, hardware_interface::HW_IF_EFFORT, &joint.state.effort);
-    if (joint.exports_temperature) {
-      interfaces.emplace_back(joint.name, "temperature", &joint.state.temperature);
-    }
-    if (joint.exports_fault) {
-      interfaces.emplace_back(joint.name, "fault", &joint.state.fault);
-    }
-  }
-  return interfaces;
-}
-
-std::vector<hardware_interface::CommandInterface> RobStrideSystem::export_command_interfaces()
+// ros2_control 6.14 keeps the interface values inside the framework-owned
+// handles, so the driver structs are synced to/from them in read()/write().
+std::string joint_interface(const std::string & joint_name, const char * interface)
 {
-  std::vector<hardware_interface::CommandInterface> interfaces;
-  for (auto & joint : impl_->driver.joints()) {
-    interfaces.emplace_back(
-      joint.name, hardware_interface::HW_IF_POSITION, &joint.command.position);
-    interfaces.emplace_back(
-      joint.name, hardware_interface::HW_IF_VELOCITY, &joint.command.velocity);
-    interfaces.emplace_back(
-      joint.name, hardware_interface::HW_IF_EFFORT, &joint.command.effort);
-  }
-  return interfaces;
+  return joint_name + "/" + interface;
 }
+}  // namespace
 
 hardware_interface::CallbackReturn RobStrideSystem::on_configure(const rclcpp_lifecycle::State &)
 {
@@ -157,13 +115,40 @@ hardware_interface::CallbackReturn RobStrideSystem::on_error(const rclcpp_lifecy
 hardware_interface::return_type RobStrideSystem::read(
   const rclcpp::Time &, const rclcpp::Duration &)
 {
-  return impl_->driver.update_state() ?
-         hardware_interface::return_type::OK : hardware_interface::return_type::ERROR;
+  if (!impl_->driver.update_state()) {
+    return hardware_interface::return_type::ERROR;
+  }
+  for (auto & joint : impl_->driver.joints()) {
+    set_state(joint_interface(joint.name, hardware_interface::HW_IF_POSITION), joint.state.position);
+    set_state(joint_interface(joint.name, hardware_interface::HW_IF_VELOCITY), joint.state.velocity);
+    set_state(joint_interface(joint.name, hardware_interface::HW_IF_EFFORT), joint.state.effort);
+    if (joint.exports_temperature) {
+      set_state(joint_interface(joint.name, "temperature"), joint.state.temperature);
+    }
+    if (joint.exports_fault) {
+      set_state(joint_interface(joint.name, "fault"), joint.state.fault);
+    }
+  }
+  return hardware_interface::return_type::OK;
 }
 
 hardware_interface::return_type RobStrideSystem::write(
   const rclcpp::Time &, const rclcpp::Duration &)
 {
+  for (auto & joint : impl_->driver.joints()) {
+    if (has_command(joint_interface(joint.name, hardware_interface::HW_IF_POSITION))) {
+      joint.command.position = get_command<double>(
+        joint_interface(joint.name, hardware_interface::HW_IF_POSITION));
+    }
+    if (has_command(joint_interface(joint.name, hardware_interface::HW_IF_VELOCITY))) {
+      joint.command.velocity = get_command<double>(
+        joint_interface(joint.name, hardware_interface::HW_IF_VELOCITY));
+    }
+    if (has_command(joint_interface(joint.name, hardware_interface::HW_IF_EFFORT))) {
+      joint.command.effort = get_command<double>(
+        joint_interface(joint.name, hardware_interface::HW_IF_EFFORT));
+    }
+  }
   return impl_->driver.send_commands() ?
          hardware_interface::return_type::OK : hardware_interface::return_type::ERROR;
 }
