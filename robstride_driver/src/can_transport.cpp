@@ -8,7 +8,7 @@
 #include <thread>
 #include <utility>
 
-#include <can_tx_serializer/can_tx_serializer.hpp>
+#include "can_tx_gate.hpp"
 
 namespace robstride_driver
 {
@@ -378,9 +378,12 @@ bool CanTransport::publish_unlocked(const Frame & source)
   message.data = source.data;
   // The VESC plugin publishes /can/tx from the ros2_control update thread in
   // this same process.  Serialize the publish call so the rmw_zenoh HLC
-  // timestamp order matches the queue order (ros2/rmw_zenoh#1120).
-  {
-    std::lock_guard<std::mutex> lock(can_tx_serializer::publish_mutex());
+  // timestamp order matches the queue order (ros2/rmw_zenoh#1120).  The gate
+  // is resolved at runtime so this driver still builds standalone.
+  if (std::mutex * const gate = detail::can_tx_publish_mutex()) {
+    std::lock_guard<std::mutex> lock(*gate);
+    publisher_->publish(message);
+  } else {
     publisher_->publish(message);
   }
   return true;

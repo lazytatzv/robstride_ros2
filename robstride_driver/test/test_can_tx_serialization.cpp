@@ -9,9 +9,9 @@
 #include <thread>
 
 #include <can_msgs/msg/frame.hpp>
-#include <can_tx_serializer/can_tx_serializer.hpp>
 #include <rclcpp/rclcpp.hpp>
 
+#include "../src/can_tx_gate.hpp"
 #include "robstride_driver/can_transport.hpp"
 
 namespace rs = robstride_driver;
@@ -86,13 +86,17 @@ protected:
 // While the gate is held, no frame may reach the subscriber.
 TEST_F(CanTxSerialization, PublishWaitsForTheProcessWideGate)
 {
+  std::mutex * const gate_mutex = rs::detail::can_tx_publish_mutex();
+  if (!gate_mutex) {
+    GTEST_SKIP() << "can_tx_serializer is not installed in this workspace";
+  }
   rs::CanTransport transport(
     options_, [](can_msgs::msg::Frame::ConstSharedPtr) {});
   transport.start();
   ASSERT_TRUE(transport.wait_for_endpoints(2s));
   transport.enable_active_commands();
 
-  std::unique_lock<std::mutex> gate(can_tx_serializer::publish_mutex());
+  std::unique_lock<std::mutex> gate(*gate_mutex);
   transport.queue_motion_frame(0, rs::Frame{0x02000101, {}});
 
   const auto deadline = std::chrono::steady_clock::now() + 200ms;
