@@ -8,6 +8,8 @@
 #include <thread>
 #include <utility>
 
+#include <can_tx_serializer/can_tx_serializer.hpp>
+
 namespace robstride_driver
 {
 namespace
@@ -374,7 +376,13 @@ bool CanTransport::publish_unlocked(const Frame & source)
   message.is_error = false;
   message.dlc = 8;
   message.data = source.data;
-  publisher_->publish(message);
+  // The VESC plugin publishes /can/tx from the ros2_control update thread in
+  // this same process.  Serialize the publish call so the rmw_zenoh HLC
+  // timestamp order matches the queue order (ros2/rmw_zenoh#1120).
+  {
+    std::lock_guard<std::mutex> lock(can_tx_serializer::publish_mutex());
+    publisher_->publish(message);
+  }
   return true;
 }
 

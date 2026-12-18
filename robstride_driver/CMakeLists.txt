@@ -8,6 +8,7 @@ add_compile_options(-Wall -Wextra -Wpedantic)
 
 find_package(ament_cmake REQUIRED)
 find_package(can_msgs REQUIRED)
+find_package(can_tx_serializer REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(Threads REQUIRED)
@@ -26,10 +27,14 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 )
 if(COMMAND ament_target_dependencies)
   ament_target_dependencies(${PROJECT_NAME} can_msgs diagnostic_msgs rclcpp)
-  target_link_libraries(${PROJECT_NAME} Threads::Threads)
+  target_link_libraries(${PROJECT_NAME}
+    can_tx_serializer::can_tx_serializer
+    Threads::Threads
+  )
 else()
   target_link_libraries(${PROJECT_NAME} PUBLIC
     ${can_msgs_TARGETS}
+    can_tx_serializer::can_tx_serializer
     ${diagnostic_msgs_TARGETS}
     rclcpp::rclcpp
   )
@@ -68,6 +73,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_executor_exceptions ${PROJECT_NAME})
   ament_add_gtest(test_metrics test/test_metrics.cpp)
   target_link_libraries(test_metrics ${PROJECT_NAME})
+  ament_add_gtest(test_can_tx_serialization test/test_can_tx_serialization.cpp)
+  target_link_libraries(test_can_tx_serialization ${PROJECT_NAME})
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(robstride_vcan_test_support STATIC
       test/support/fake_robstride_motor.cpp
@@ -96,5 +103,5 @@ endif()
 
 ament_export_include_directories(include)
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET NAMESPACE ${PROJECT_NAME}::)
-ament_export_dependencies(can_msgs diagnostic_msgs rclcpp)
+ament_export_dependencies(can_msgs can_tx_serializer diagnostic_msgs rclcpp)
 ament_package()
