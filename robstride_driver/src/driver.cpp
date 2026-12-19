@@ -221,8 +221,8 @@ bool RobStrideDriver::check_zero_positions()
         logger_,
         "Joint '%s' (CAN ID %u) is %.3f rad away from its configured zero at activation "
         "(measured %.3f rad, tolerance +/-%.3f rad). The zero point is probably NOT set: "
-        "align every wheel with +x (wheels up), then run 'just set-swerve-zero' "
-        "(see docs/swerve_zero_reset.md). Until the zero is set the controller commands "
+        "align every wheel with +x (wheels up), then run 'just swerve-zero' "
+        "(see docs/swerve_zero.md). Until the zero is set the controller commands "
         "angles far outside the mechanical range and the motors may drop out of Run mode.",
         joint.name.c_str(), joint.can_id, deviation, joint.state.position,
         joint.zero_position_tolerance);
@@ -230,7 +230,7 @@ bool RobStrideDriver::check_zero_positions()
         RCLCPP_ERROR(
           logger_,
           "Joint '%s': fail_on_zero_position_error is enabled, so activation is refused. "
-          "Align the wheels with +x and run 'just set-swerve-zero', or set "
+          "Align the wheels with +x and run 'just swerve-zero', or set "
           "fail_on_zero_position_error: false to only warn.",
           joint.name.c_str());
       }
@@ -847,14 +847,14 @@ void RobStrideDriver::log_runtime_events()
           logger_,
           "Joint '%s' is DEGRADED: the chassis keeps running with this axis offline, so the "
           "wheel may not follow the steering command. Check the 40 V boost converter output, "
-          "the CAN wiring of this motor and the steering zero point ('just set-swerve-zero').",
+          "the CAN wiring of this motor and the steering zero point ('just swerve-zero').",
           joint.name.c_str());
       } else {
         RCLCPP_ERROR(
           logger_,
           "Joint '%s' is offline, so the chassis is being deactivated for safety. Check the "
           "40 V boost converter output, the CAN wiring of this motor and the steering zero "
-          "point ('just set-swerve-zero', see docs/swerve_zero_reset.md).",
+          "point ('just swerve-zero', see docs/swerve_zero.md).",
           joint.name.c_str());
       }
     } else if (event.kind == RuntimeEventKind::position_following_error) {
@@ -863,7 +863,7 @@ void RobStrideDriver::log_runtime_events()
         logger_, *log_clock_, 5000,
         "Joint '%s' does not follow its position command: command %.3f rad, measured %.3f rad "
         "(error %.3f rad for more than %lld ms). Check the steering zero point "
-        "('just set-swerve-zero', see docs/swerve_zero_reset.md), the kp gain and that the wheel "
+        "('just swerve-zero', see docs/swerve_zero.md), the kp gain and that the wheel "
         "can turn freely.",
         joint.name.c_str(), joint.command.position, joint.state.position, error,
         static_cast<long long>(settings_.position_following_error_timeout.count()));
