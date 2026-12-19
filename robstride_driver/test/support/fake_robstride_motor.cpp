@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -73,9 +74,18 @@ struct FakeRobStrideMotor::Impl
         (static_cast<uint32_t>(data[5]) << 8) |
         (static_cast<uint32_t>(data[6]) << 16) |
         (static_cast<uint32_t>(data[7]) << 24);
-      std::lock_guard<std::mutex> lock(state_mutex);
-      parameters[index] = value;
-      if (index == kIndexCanTimeout) {watchdog_ticks = value;}
+      {
+        std::lock_guard<std::mutex> lock(state_mutex);
+        parameters[index] = value;
+        if (index == kIndexCanTimeout) {watchdog_ticks = value;}
+      }
+      // CSP control writes (loc_ref/limit_spd) arrive as Type 18 commands, so
+      // they count as motor commands for the communication-failure watchdog.
+      last_command = std::chrono::steady_clock::now();
+      // Type 18 writes are acknowledged with the regular Type 2 feedback
+      // frame (EL05 manual 4.1.9), so a host can latch parameters and
+      // measured position even while the motor is still in Reset mode.
+      send_feedback();
     } else if (type == kTypeReadParameter) {
       if (!parameter_confirmation_enabled) {return;}
       const uint16_t index = static_cast<uint16_t>(data[0]) |
@@ -87,6 +97,15 @@ struct FakeRobStrideMotor::Impl
         if (entry != parameters.end()) {value = entry->second;}
       }
       send_parameter(index, value);
+    } else if (type == kTypeSaveParameters) {
+      {
+        std::lock_guard<std::mutex> lock(state_mutex);
+        ++save_count;
+        last_save = data;
+        saved_parameters = parameters;
+      }
+      // Type 22 also answers with a Type 2 feedback frame.
+      if (save_confirmation_enabled) {send_feedback();}
     } else if (type == kTypeEnable) {
       last_command = std::chrono::steady_clock::now();
       ++enable_count;
@@ -180,6 +199,7 @@ struct FakeRobStrideMotor::Impl
   std::atomic<uint64_t> watchdog_reset_count{0};
   std::atomic<bool> parameter_confirmation_enabled{true};
   std::atomic<bool> stop_confirmation_enabled{true};
+  std::atomic<bool> save_confirmation_enabled{true};
   std::atomic<bool> enable_accepted{true};
   std::atomic<int64_t> response_delay_ms{0};
   std::atomic<uint8_t> mode{kMotorModeReset};
@@ -189,9 +209,12 @@ struct FakeRobStrideMotor::Impl
   std::atomic<uint64_t> enable_count{0};
   std::atomic<uint64_t> motion_count{0};
   std::atomic<uint64_t> stop_count{0};
+  std::atomic<uint64_t> save_count{0};
   mutable std::mutex state_mutex;
   std::unordered_map<uint16_t, uint32_t> parameters;
+  std::unordered_map<uint16_t, uint32_t> saved_parameters;
   std::optional<Frame> last_motion;
+  std::optional<std::array<uint8_t, 8>> last_save;
   std::string worker_error;
   std::thread worker;
 };
@@ -223,6 +246,11 @@ void FakeRobStrideMotor::set_stop_confirmation_enabled(bool enabled)
   impl_->stop_confirmation_enabled = enabled;
 }
 
+void FakeRobStrideMotor::set_save_confirmation_enabled(bool enabled)
+{
+  impl_->save_confirmation_enabled = enabled;
+}
+
 void FakeRobStrideMotor::set_response_delay(std::chrono::milliseconds delay)
 {
   impl_->response_delay_ms = delay.count();
@@ -241,7 +269,22 @@ void FakeRobStrideMotor::set_enable_accepted(bool accepted)
 
 void FakeRobStrideMotor::report_position(double motor_position, const Limits & limits)
 {
-  impl_->position_raw = encode_u16(motor_position, limits.position_min, limits.position_max);
+  {
+    std::lock_guard<std::mutex> lock(impl_->state_mutex);
+    // CSP exposes the continuous multi-turn load angle as a float parameter.
+    impl_->parameters[kIndexMechPos] = float_to_parameter_bits(
+      static_cast<float>(motor_position));
+  }
+  // Type 2 position feedback is a 16-bit field periodically looping through
+  // the configured position range (EL05 manual 4.2.3: -4pi..4pi).
+  double feedback_position = motor_position;
+  const double period = limits.position_max - limits.position_min;
+  if (period > 0.0) {
+    const double center = 0.5 * (limits.position_min + limits.position_max);
+    feedback_position = center + std::remainder(motor_position - center, period);
+  }
+  impl_->position_raw = encode_u16(
+    feedback_position, limits.position_min, limits.position_max);
   impl_->send_feedback();
 }
 
@@ -249,6 +292,7 @@ uint8_t FakeRobStrideMotor::mode() const {return impl_->mode.load();}
 uint64_t FakeRobStrideMotor::enable_count() const {return impl_->enable_count.load();}
 uint64_t FakeRobStrideMotor::motion_count() const {return impl_->motion_count.load();}
 uint64_t FakeRobStrideMotor::stop_count() const {return impl_->stop_count.load();}
+uint64_t FakeRobStrideMotor::save_count() const {return impl_->save_count.load();}
 
 uint64_t FakeRobStrideMotor::watchdog_reset_count() const
 {
@@ -261,6 +305,12 @@ void FakeRobStrideMotor::check_worker() const
   if (!impl_->worker_error.empty()) {throw std::runtime_error(impl_->worker_error);}
 }
 
+bool FakeRobStrideMotor::has_parameter(uint16_t index) const
+{
+  std::lock_guard<std::mutex> lock(impl_->state_mutex);
+  return impl_->parameters.find(index) != impl_->parameters.end();
+}
+
 uint32_t FakeRobStrideMotor::parameter(uint16_t index) const
 {
   std::lock_guard<std::mutex> lock(impl_->state_mutex);
@@ -269,10 +319,32 @@ uint32_t FakeRobStrideMotor::parameter(uint16_t index) const
   return entry->second;
 }
 
+uint32_t FakeRobStrideMotor::saved_parameter(uint16_t index) const
+{
+  std::lock_guard<std::mutex> lock(impl_->state_mutex);
+  const auto entry = impl_->saved_parameters.find(index);
+  if (entry == impl_->saved_parameters.end()) {
+    throw std::runtime_error("parameter was not saved");
+  }
+  return entry->second;
+}
+
+void FakeRobStrideMotor::seed_parameter(uint16_t index, uint32_t value)
+{
+  std::lock_guard<std::mutex> lock(impl_->state_mutex);
+  impl_->parameters[index] = value;
+}
+
 std::optional<Frame> FakeRobStrideMotor::last_motion_frame() const
 {
   std::lock_guard<std::mutex> lock(impl_->state_mutex);
   return impl_->last_motion;
+}
+
+std::optional<std::array<uint8_t, 8>> FakeRobStrideMotor::last_save_data() const
+{
+  std::lock_guard<std::mutex> lock(impl_->state_mutex);
+  return impl_->last_save;
 }
 
 }  // namespace robstride_driver::test

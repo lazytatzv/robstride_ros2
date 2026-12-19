@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -31,6 +32,7 @@ public:
   void set_feedback_enabled(bool enabled);
   void set_parameter_confirmation_enabled(bool enabled);
   void set_stop_confirmation_enabled(bool enabled);
+  void set_save_confirmation_enabled(bool enabled);
   void set_response_delay(std::chrono::milliseconds delay);
   // When false the motor ignores enable frames and stays in Reset mode, which
   // simulates a motor that cannot be brought back to Run mode.
@@ -42,10 +44,15 @@ public:
   uint64_t enable_count() const;
   uint64_t motion_count() const;
   uint64_t stop_count() const;
+  uint64_t save_count() const;
   uint64_t watchdog_reset_count() const;
   void check_worker() const;
+  bool has_parameter(uint16_t index) const;
   uint32_t parameter(uint16_t index) const;
+  uint32_t saved_parameter(uint16_t index) const;
+  void seed_parameter(uint16_t index, uint32_t value);
   std::optional<Frame> last_motion_frame() const;
+  std::optional<std::array<uint8_t, 8>> last_save_data() const;
 
 private:
   struct Impl;

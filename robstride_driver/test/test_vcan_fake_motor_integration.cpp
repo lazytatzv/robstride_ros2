@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -112,6 +114,143 @@ void open_and_start(rs::RobStrideDriver & driver)
     }
     return true;
   }), "startup motion feedback was not received");
+}
+
+void test_csp_multi_turn_protocol()
+{
+  auto motor = make_fake_motor();
+  test::VcanSocket host("vcan0");
+  const auto send = [&host](const rs::Frame & frame) {host.send(frame.id, frame.data);};
+  const auto receive_matching = [&host](const auto & accept) {
+      const auto deadline = std::chrono::steady_clock::now() + 1s;
+      while (std::chrono::steady_clock::now() < deadline) {
+        can_frame raw{};
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+          deadline - std::chrono::steady_clock::now());
+        if (remaining.count() <= 0) {break;}
+        if (!host.receive(raw, std::max(1ms, remaining))) {break;}
+        if ((raw.can_id & CAN_EFF_FLAG) == 0 || raw.can_dlc != 8) {continue;}
+        rs::Frame frame;
+        frame.id = raw.can_id & CAN_EFF_MASK;
+        std::copy(raw.data, raw.data + frame.data.size(), frame.data.begin());
+        if (accept(frame)) {return frame;}
+      }
+      throw std::runtime_error("expected virtual CAN response was not received");
+    };
+  const auto is_feedback = [](const rs::Frame & frame) {
+      return ((frame.id >> 24) & 0x1f) == rs::kTypeFeedback;
+    };
+  const auto wait_write_ack = [&]() {
+      const auto frame = receive_matching(is_feedback);
+      const auto feedback =
+        rs::decode_feedback(frame.id, frame.data, 8, true, kHostId, kLimits);
+      require(feedback && feedback->motor_id == kMotorId,
+        "Type 18/22 acknowledgement was not Type 2 feedback for the motor");
+      return *feedback;
+    };
+  const auto read_parameter = [&](uint16_t index) {
+      send(rs::make_read_parameter(kMotorId, kHostId, index));
+      const auto frame = receive_matching([](const rs::Frame & candidate) {
+          return ((candidate.id >> 24) & 0x1f) == rs::kTypeReadParameter;
+        });
+      const auto response =
+        rs::decode_parameter_response(frame.id, frame.data, 8, true, kHostId);
+      require(response.has_value(), "Type 17 readback did not decode");
+      require(response->motor_id == kMotorId && response->index == index,
+        "Type 17 readback addressed the wrong motor or parameter");
+      return *response;
+    };
+
+  motor.seed_parameter(rs::kIndexLocKp, rs::float_to_parameter_bits(40.0f));
+  // 12.93 rad exceeds the +4pi Type 2 position rail (observed on the real RR
+  // suspension axis in issue #285) while mechPos stays continuous.
+  motor.report_position(12.93, kLimits);
+  const auto position_frame = receive_matching(is_feedback);
+  const auto wrapped = rs::decode_feedback(
+    position_frame.id, position_frame.data, 8, true, kHostId, kLimits);
+  require(wrapped.has_value(), "wrapped position feedback did not decode");
+  require(std::abs(wrapped->position - (12.93 - 8.0 * kPi)) < 1e-3,
+    "Type 2 position did not wrap into the +/-4pi rail");
+  const auto mech_pos = read_parameter(rs::kIndexMechPos);
+  require(std::abs(rs::parameter_response_float(mech_pos) - 12.93f) < 1e-3f,
+    "Type 17 mechPos did not retain the continuous multi-turn angle");
+
+  // EL05 manual 4.3.4 CSP ordering: run_mode=5 -> Enable -> limit_spd ->
+  // loc_ref. Type 18 is acknowledged by Type 2 feedback even in Reset mode.
+  send(rs::make_write_u8(kMotorId, kHostId, rs::kIndexRunMode, rs::kMotorModeCsp));
+  const auto mode_ack = wait_write_ack();
+  require(mode_ack.mode == rs::kMotorModeReset,
+    "Type 18 acknowledgement did not report the current Reset status");
+  require(motor.parameter(rs::kIndexRunMode) == rs::kMotorModeCsp,
+    "run_mode=5 was not stored");
+  const auto mode_readback = read_parameter(rs::kIndexRunMode);
+  require(mode_readback.value == rs::kMotorModeCsp,
+    "run_mode readback did not preserve the CSP mode value");
+
+  struct FloatWrite
+  {
+    uint16_t index;
+    float value;
+  };
+  constexpr std::array<FloatWrite, 4> float_writes{{
+      {rs::kIndexLimitSpd, 25.0f},
+      {rs::kIndexLocRef, 10.5f},
+      {rs::kIndexAddOffset, -0.125f},
+      {rs::kIndexLimitCur, 8.0f},
+    }};
+  for (const auto & write : float_writes) {
+    send(rs::make_write_float(kMotorId, kHostId, write.index, write.value));
+    wait_write_ack();
+    const auto response = read_parameter(write.index);
+    require(response.value == rs::float_to_parameter_bits(write.value),
+      "Type 18 float payload did not match the Type 17 readback bits");
+    require(rs::parameter_response_float(response) == write.value,
+      "Type 17 readback did not decode the IEEE-754 float");
+  }
+  const auto loc_kp = read_parameter(rs::kIndexLocKp);
+  require(rs::parameter_response_float(loc_kp) == 40.0f,
+    "seeded loc_kp readback did not decode the manual example value");
+
+  send(rs::make_write_u8(kMotorId, kHostId, rs::kIndexZeroSta, 1));
+  wait_write_ack();
+  require(motor.parameter(rs::kIndexZeroSta) == 1,
+    "zero_sta=1 byte payload was not stored");
+  require(read_parameter(rs::kIndexZeroSta).value == 1,
+    "zero_sta readback did not preserve the uint8 value");
+
+  send(rs::make_save_parameters(kMotorId, kHostId));
+  const auto save_ack = wait_write_ack();
+  require(save_ack.mode == rs::kMotorModeReset,
+    "Type 22 save acknowledgement was not the current Type 2 feedback");
+  require(motor.save_count() == 1, "Type 22 save frame was not counted");
+  const auto save_data = motor.last_save_data();
+  require(save_data && *save_data ==
+    (std::array<uint8_t, 8>{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}),
+    "Type 22 payload did not match the EL05 save sequence");
+  require(motor.saved_parameter(rs::kIndexRunMode) == rs::kMotorModeCsp,
+    "saved run_mode did not match");
+  require(motor.saved_parameter(rs::kIndexZeroSta) == 1,
+    "saved zero_sta did not match");
+  require(motor.saved_parameter(rs::kIndexLocRef) ==
+    rs::float_to_parameter_bits(10.5f), "saved loc_ref did not match");
+  require(motor.saved_parameter(rs::kIndexLimitSpd) ==
+    rs::float_to_parameter_bits(25.0f), "saved limit_spd did not match");
+  require(motor.saved_parameter(rs::kIndexAddOffset) ==
+    rs::float_to_parameter_bits(-0.125f), "saved add_offset did not match");
+
+  // Later writes update RAM parameters but must not rewrite the saved image.
+  send(rs::make_write_float(kMotorId, kHostId, rs::kIndexLocRef, 11.5f));
+  wait_write_ack();
+  require(motor.parameter(rs::kIndexLocRef) ==
+    rs::float_to_parameter_bits(11.5f), "post-save loc_ref write did not apply");
+  require(motor.saved_parameter(rs::kIndexLocRef) ==
+    rs::float_to_parameter_bits(10.5f), "post-save write changed the saved image");
+
+  send(rs::make_enable(kMotorId, kHostId));
+  const auto enabled = wait_write_ack();
+  require(enabled.mode == rs::kMotorModeRun && motor.mode() == rs::kMotorModeRun,
+    "CSP mode did not enable into Run status");
+  motor.check_worker();
 }
 
 void test_complete_lifecycle_and_recovery()
@@ -655,6 +794,7 @@ int main(int argc, char ** argv)
   }
   rclcpp::init(argc, argv);
   try {
+    test_csp_multi_turn_protocol();
     test_configured_watchdog_deadline();
     test_startup_outside_operational_limits();
     test_two_motor_fault_isolation(true);
